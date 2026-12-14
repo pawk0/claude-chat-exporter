@@ -91,8 +91,8 @@ mode — always read the `content` blocks.
 **Claude Code sessions** (`/code/session_…`) take a separate path, `loadCodeSession()`: `GET
 /v1/code/sessions/{id}` (title, model) and `/events?sort_order=asc&cursor=…`. The **endpoints are
 verified**, as are the required `anthropic-version` header (400 without it), the `{ data, next_cursor }`
-wrapper and `{ event_type, created_at, payload: { message, parent_tool_use_id } }` events. **Assumed**:
-how the last page ends, and the assistant `payload.message.content` block shape (not yet observed). Exported: human text messages (not `tool_result` carriers) and assistant
+wrapper and `{ event_type, created_at, payload: { message, parent_tool_use_id } }` events. Assistant `text`
+blocks are verified too (a real export). **Assumed**: how the last page ends; where the title lives. Exported: human text messages (not `tool_result` carriers) and assistant
 `text` blocks merged per reply; subagent (`parent_tool_use_id`), meta and synthetic events skipped.
 
 ## The install page & bookmarklet (`docs/index.html`)
