@@ -57,7 +57,7 @@ function setupClaudeExporter() {
     // A Claude conversation id is a UUID; anything else (e.g. /new, /projects) means
     // the user isn't on a specific conversation.
     if (!conversationId || conversationId.length < 20 || !conversationId.includes('-')) {
-      throw new Error('Open a specific Claude conversation first (the current page has no conversation id).');
+      throw new Error('Open a specific Claude conversation or Claude Code session first (the current page has neither).');
     }
     if (!orgId) {
       throw new Error("Couldn't read your Claude session (lastActiveOrg cookie missing) — are you signed in?");
@@ -87,6 +87,161 @@ function setupClaudeExporter() {
     } catch (error) {
       throw new Error(`Couldn't parse the Claude API response: ${error.message}`);
     }
+  }
+
+  // ---- Claude Code sessions (claude.ai/code/session_…) ----------------------
+  //
+  // A Code session is not a chat conversation: it lives behind a different
+  // internal API and is stored as an ordered list of *events* (messages, tool
+  // calls, tool results, system notices). We export only the conversation —
+  // what the user typed and the text Claude wrote back — and skip everything
+  // else, consistent with the chat path skipping tool calls. See CLAUDE.md.
+  function getCodeSessionId() {
+    return window.location.pathname.match(/^\/code\/(session_[A-Za-z0-9]+)/)?.[1] || null;
+  }
+
+  async function fetchJson(url) {
+    let response;
+    try {
+      // This API rejects a request without an anthropic-version header (HTTP 400,
+      // "anthropic-version: header is required") — verified.
+      response = await fetch(url, { credentials: 'include', headers: { 'anthropic-version': '2023-06-01' } });
+    } catch (error) {
+      throw new Error(`Couldn't reach the Claude API: ${error.message}`);
+    }
+    if (!response.ok) {
+      // Surface the server's own reason: it names a missing header or parameter
+      // exactly, which turns a bare status code into a fixable report.
+      let reason = '';
+      try { reason = (await response.json())?.error?.message || ''; } catch (_) { /* not JSON */ }
+      const hint = (response.status === 401 || response.status === 403)
+        ? ' — your session may have expired; reload and sign in'
+        : '';
+      throw new Error(`Claude API request failed (HTTP ${response.status})${reason ? `: ${reason}` : ''}${hint}.`);
+    }
+    try {
+      return await response.json();
+    } catch (error) {
+      throw new Error(`Couldn't parse the Claude API response: ${error.message}`);
+    }
+  }
+
+  // Page through /events oldest-first. The response is `{ data: [...],
+  // next_cursor, resume_cursor }` (verified), passed back as `?cursor=`. How the
+  // last page signals its end is not confirmed, so the loop stops on an empty
+  // page, a repeated cursor, or a page that adds no new event.
+  async function fetchCodeSessionEvents(sessionId) {
+    const base = `/v1/code/sessions/${sessionId}/events?limit=500&sort_order=asc` +
+      '&exclude_types=stream_event&exclude_types=tool_progress&exclude_types=keep_alive';
+    const events = [];
+    const seen = new Set();
+    let cursor = null;
+    for (let page = 0; page < 200; page++) {
+      const data = await fetchJson(cursor == null ? base : `${base}&cursor=${encodeURIComponent(cursor)}`);
+      const batch = Array.isArray(data) ? data : (data?.data ?? data?.events);
+      if (!Array.isArray(batch)) {
+        throw new Error(`Unexpected Code session response — no event list (keys: ${Object.keys(data || {}).join(', ') || 'none'}).`);
+      }
+      let added = 0;
+      for (const ev of batch) {
+        const key = ev?.event_id ?? ev?.uuid ?? eventPayload(ev)?.uuid;
+        if (key != null) {
+          if (seen.has(key)) continue;
+          seen.add(key);
+        }
+        events.push(ev);
+        added++;
+      }
+      const next = data?.next_cursor ?? data?.cursor ?? data?.next ?? data?.last_id ?? null;
+      if (!added || !batch.length || next == null || next === cursor || data?.has_more === false) {
+        if (data?.has_more === true) warn('The Code session API reported more events but gave no usable cursor — the export may be incomplete.');
+        return events;
+      }
+      cursor = next;
+    }
+    warn('Stopped paging Code session events after 200 pages — the export may be incomplete.');
+    return events;
+  }
+
+  // Verified: `{ event_id, event_type, created_at, payload: { type, uuid, message,
+  // parent_tool_use_id, … } }`. Kept tolerant of `type` / a `{ user: {...} }` key
+  // as fallbacks in case the wrapper changes.
+  function eventKind(ev) {
+    if (typeof ev?.event_type === 'string') return ev.event_type;
+    if (typeof ev?.type === 'string') return ev.type;
+    return ['user', 'assistant'].find(k => ev?.[k]) || null;
+  }
+  function eventPayload(ev) {
+    const kind = eventKind(ev);
+    const p = (kind && ev?.[kind] && typeof ev[kind] === 'object') ? ev[kind] : (ev?.payload ?? ev);
+    return p?.internal_anthropic_catchall ?? p;
+  }
+
+  // Events → [{ sender, text, created_at }], one turn per human message and one
+  // Claude turn for all the text Claude wrote until the next human message (a
+  // single reply is spread over many events, split by its tool calls).
+  function getCodeSessionMessages(events) {
+    const messages = [];
+    let model = null;
+    for (const ev of events) {
+      const kind = eventKind(ev);
+      if (kind !== 'user' && kind !== 'assistant') continue;
+      const p = eventPayload(ev);
+      // Subagent traffic and injected/meta messages are not part of the conversation.
+      if (p?.parent_tool_use_id || p?.isMeta || p?.isSynthetic || ev?.isSynthetic) continue;
+      const msg = p?.message;
+      if (!msg) continue;
+      const created_at = ev?.created_at ?? p?.timestamp ?? null;
+
+      if (kind === 'user') {
+        let text;
+        if (typeof msg.content === 'string') {
+          text = msg.content;
+        } else if (Array.isArray(msg.content)) {
+          // A user event that carries tool_result blocks is a tool's output, not the user.
+          if (msg.content.some(b => b?.type === 'tool_result')) continue;
+          text = msg.content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n\n');
+        }
+        text = (text || '').trim();
+        if (text) messages.push({ sender: 'human', text, created_at });
+      } else {
+        if (!model && typeof msg.model === 'string') model = msg.model;
+        const text = (Array.isArray(msg.content) ? msg.content : [])
+          .filter(b => b?.type === 'text' && typeof b.text === 'string')
+          .map(b => b.text.trim()).filter(Boolean).join('\n\n');
+        if (!text) continue;
+        const last = messages[messages.length - 1];
+        if (last?.sender === 'assistant') last.text += `\n\n${text}`;
+        else messages.push({ sender: 'assistant', text, created_at });
+      }
+    }
+    return { messages, model };
+  }
+
+  async function loadCodeSession(sessionId) {
+    // The session record is only used for the title and model, so a failure
+    // there degrades the frontmatter rather than the export.
+    let session = null;
+    try {
+      session = await fetchJson(`/v1/code/sessions/${sessionId}`);
+    } catch (error) {
+      warn(`Couldn't load the Code session's details (${error.message}) — exporting without its title.`);
+    }
+    const events = await fetchCodeSessionEvents(sessionId);
+    const { messages, model } = getCodeSessionMessages(events);
+    // Verified: the record is wrapped as { response_shape: { title, config: { model } } }.
+    // The unwrapped form is accepted too, in case the wrapper goes away.
+    const record = session?.response_shape ?? session;
+    conversationData = {
+      name: record?.title || null,
+      model: record?.config?.model || model || null
+    };
+    if (!messages.length) {
+      throw new Error(events.length
+        ? 'No messages extracted from this Code session — the event shape may have changed.'
+        : 'No messages found in this Code session.');
+    }
+    return messages;
   }
 
   // Turn the API response into an ordered list of visible turns:
@@ -509,24 +664,30 @@ function setupClaudeExporter() {
 
   document.body.appendChild(statusDiv);
 
+  async function loadChat() {
+    conversationData = await fetchConversationData();
+
+    // Validate the response shape — a missing chat_messages array means the
+    // internal API changed, which we surface clearly rather than as "no messages".
+    if (!conversationData || typeof conversationData !== 'object' || !Array.isArray(conversationData.chat_messages)) {
+      throw new Error('Unexpected API response — chat_messages is missing (the endpoint may have changed).');
+    }
+
+    const messages = getOrderedMessages(conversationData);
+    if (!messages.length) {
+      const hadContent = conversationData.chat_messages.some(m => Array.isArray(m.content) && m.content.length);
+      throw new Error(hadContent
+        ? 'No exportable content extracted — the message/content shape may have changed.'
+        : 'No messages found in this conversation.');
+    }
+    return messages;
+  }
+
   async function startExport() {
     try {
       statusDiv.textContent = 'Fetching conversation…';
-      conversationData = await fetchConversationData();
-
-      // Validate the response shape — a missing chat_messages array means the
-      // internal API changed, which we surface clearly rather than as "no messages".
-      if (!conversationData || typeof conversationData !== 'object' || !Array.isArray(conversationData.chat_messages)) {
-        throw new Error('Unexpected API response — chat_messages is missing (the endpoint may have changed).');
-      }
-
-      const messages = getOrderedMessages(conversationData);
-      if (!messages.length) {
-        const hadContent = conversationData.chat_messages.some(m => Array.isArray(m.content) && m.content.length);
-        throw new Error(hadContent
-          ? 'No exportable content extracted — the message/content shape may have changed.'
-          : 'No messages found in this conversation.');
-      }
+      const codeSessionId = getCodeSessionId();
+      const messages = codeSessionId ? await loadCodeSession(codeSessionId) : await loadChat();
 
       const { markdown, interrupted, truncated } = buildMarkdown(messages);
       const filename = `${getConversationTitle()}.md`;
