@@ -92,7 +92,7 @@ mode — always read the `content` blocks.
 /v1/code/sessions/{id}` (title, model) and `/events?sort_order=asc&cursor=…`. The **endpoints are
 verified**, as are the required `anthropic-version` header (400 without it), the `{ data, next_cursor }`
 wrapper and `{ event_type, created_at, payload: { message, parent_tool_use_id } }` events. Assistant `text`
-blocks are verified too (a real export). **Assumed**: how the last page ends; where the title lives. Exported: human text messages (not `tool_result` carriers) and assistant
+blocks are verified too (a real export). Title/model: `response_shape.{title, config.model}`. **Assumed**: how the last page ends. Exported: human text messages (not `tool_result` carriers) and assistant
 `text` blocks merged per reply; subagent (`parent_tool_use_id`), meta and synthetic events skipped.
 
 ## The install page & bookmarklet (`docs/index.html`)

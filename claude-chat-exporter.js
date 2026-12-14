@@ -229,9 +229,12 @@ function setupClaudeExporter() {
     }
     const events = await fetchCodeSessionEvents(sessionId);
     const { messages, model } = getCodeSessionMessages(events);
+    // Verified: the record is wrapped as { response_shape: { title, config: { model } } }.
+    // The unwrapped form is accepted too, in case the wrapper goes away.
+    const record = session?.response_shape ?? session;
     conversationData = {
-      name: session?.title ?? session?.name ?? null,
-      model: session?.session_context?.model ?? model ?? null
+      name: record?.title || null,
+      model: record?.config?.model || model || null
     };
     if (!messages.length) {
       throw new Error(events.length
