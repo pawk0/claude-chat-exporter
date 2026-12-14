@@ -1,7 +1,5 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
 ## What this is
 
 A single-file browser-console script (`claude-chat-exporter.js`) that exports a claude.ai conversation to a markdown file. It runs by pasting the whole file into the browser devtools console while a conversation is open (a one-click bookmarklet in `docs/index.html` wraps the same script). There is **no build system, package manager, test suite, or lint config** — the whole repo is the script, `README.md`, `docs/index.html`, this file, `LICENSE`, `.github/FUNDING.yml`, and `.claude/skills/` — none of which any code reads.
@@ -88,9 +86,14 @@ image → preview_url, document → document_asset.url + page_count, blob → si
 extracted_content }` — no URL; the text itself is inlined.
 
 Note the convenience top-level `chat_messages[].text` field is **empty** in this rendering
-mode — always read the `content` blocks. `startExport` validates that `chat_messages` is an
-array (a clear error if the shape drifts), and non-fatal shape issues (unexpected `sender`,
-un-appliable artifact update, unknown skipped tools) emit console warnings.
+mode — always read the `content` blocks.
+
+**Claude Code sessions** (`/code/session_…`) take a separate path, `loadCodeSession()`: `GET
+/v1/code/sessions/{id}` (title, model) and `/events?sort_order=asc&cursor=…`. The **endpoints are
+verified** (the page's own requests); the response wrapper, next-cursor field and event shape are
+**assumed** (`{ data, has_more, last_id }`, `{ type | <kind>: { message: { content } } }`), so the
+parser tries several names. Exported: human text messages (not `tool_result` carriers) and assistant
+`text` blocks merged per reply; subagent (`parent_tool_use_id`), meta and synthetic events skipped.
 
 ## The install page & bookmarklet (`docs/index.html`)
 
