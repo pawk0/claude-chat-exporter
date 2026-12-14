@@ -103,15 +103,21 @@ function setupClaudeExporter() {
   async function fetchJson(url) {
     let response;
     try {
-      response = await fetch(url, { credentials: 'include' });
+      // This API rejects a request without an anthropic-version header (HTTP 400,
+      // "anthropic-version: header is required") — verified.
+      response = await fetch(url, { credentials: 'include', headers: { 'anthropic-version': '2023-06-01' } });
     } catch (error) {
       throw new Error(`Couldn't reach the Claude API: ${error.message}`);
     }
     if (!response.ok) {
+      // Surface the server's own reason: it names a missing header or parameter
+      // exactly, which turns a bare status code into a fixable report.
+      let reason = '';
+      try { reason = (await response.json())?.error?.message || ''; } catch (_) { /* not JSON */ }
       const hint = (response.status === 401 || response.status === 403)
         ? ' — your session may have expired; reload and sign in'
         : '';
-      throw new Error(`Claude API request failed (HTTP ${response.status})${hint}.`);
+      throw new Error(`Claude API request failed (HTTP ${response.status})${reason ? `: ${reason}` : ''}${hint}.`);
     }
     try {
       return await response.json();

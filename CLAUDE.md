@@ -90,7 +90,7 @@ mode — always read the `content` blocks.
 
 **Claude Code sessions** (`/code/session_…`) take a separate path, `loadCodeSession()`: `GET
 /v1/code/sessions/{id}` (title, model) and `/events?sort_order=asc&cursor=…`. The **endpoints are
-verified** (the page's own requests); the response wrapper, next-cursor field and event shape are
+verified**, and so is the required `anthropic-version` header (400 without it); the response wrapper, next-cursor field and event shape are
 **assumed** (`{ data, has_more, last_id }`, `{ type | <kind>: { message: { content } } }`), so the
 parser tries several names. Exported: human text messages (not `tool_result` carriers) and assistant
 `text` blocks merged per reply; subagent (`parent_tool_use_id`), meta and synthetic events skipped.
