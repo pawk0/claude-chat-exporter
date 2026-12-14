@@ -126,10 +126,10 @@ function setupClaudeExporter() {
     }
   }
 
-  // Page through /events oldest-first. The page itself pages with a `cursor`
-  // query parameter; which response field carries the next cursor is not
-  // confirmed, so the plausible names are tried and a page that adds no new
-  // event ends the loop (a repeated cursor can therefore never spin forever).
+  // Page through /events oldest-first. The response is `{ data: [...],
+  // next_cursor, resume_cursor }` (verified), passed back as `?cursor=`. How the
+  // last page signals its end is not confirmed, so the loop stops on an empty
+  // page, a repeated cursor, or a page that adds no new event.
   async function fetchCodeSessionEvents(sessionId) {
     const base = `/v1/code/sessions/${sessionId}/events?limit=500&sort_order=asc` +
       '&exclude_types=stream_event&exclude_types=tool_progress&exclude_types=keep_alive';
@@ -144,7 +144,7 @@ function setupClaudeExporter() {
       }
       let added = 0;
       for (const ev of batch) {
-        const key = ev?.uuid ?? ev?.id ?? eventPayload(ev)?.uuid;
+        const key = ev?.event_id ?? ev?.uuid ?? eventPayload(ev)?.uuid;
         if (key != null) {
           if (seen.has(key)) continue;
           seen.add(key);
@@ -163,9 +163,11 @@ function setupClaudeExporter() {
     return events;
   }
 
-  // An event names its kind either in `type` or as its single payload key
-  // (`{ user: {...} }`); the payload may be wrapped once more. Accept both.
+  // Verified: `{ event_id, event_type, created_at, payload: { type, uuid, message,
+  // parent_tool_use_id, … } }`. Kept tolerant of `type` / a `{ user: {...} }` key
+  // as fallbacks in case the wrapper changes.
   function eventKind(ev) {
+    if (typeof ev?.event_type === 'string') return ev.event_type;
     if (typeof ev?.type === 'string') return ev.type;
     return ['user', 'assistant'].find(k => ev?.[k]) || null;
   }
